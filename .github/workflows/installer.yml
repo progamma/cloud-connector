@@ -58,11 +58,11 @@ jobs:
             label: Linux x64
             artifact: cc-installer-linux-x64
             file: cc-installer
-          - os: macos-13
+          - os: macos-15-intel
             label: macOS x64
             artifact: cc-installer-darwin-x64
             file: cc-installer
-          - os: macos-14
+          - os: macos-15
             label: macOS arm64
             artifact: cc-installer-darwin-arm64
             file: cc-installer
