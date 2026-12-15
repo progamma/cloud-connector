@@ -107,8 +107,8 @@ class MySQL extends DataModel
     //
     // How many prepared statements each connection keeps open on the server: mysql2 closes the least
     // recently used beyond it, and its own default (16000 for each connection) would reach the limit of
-    // the server, max_prepared_stmt_count, which is one for all the connections
-    this.connectionOptions.maxPreparedStatements = MySQL.maxPreparedStatements;
+    // the server, max_prepared_stmt_count, which is one for all the connections. The configuration can say otherwise
+    this.connectionOptions.maxPreparedStatements ??= MySQL.maxPreparedStatements;
   }
 
 
@@ -214,8 +214,10 @@ class MySQL extends DataModel
     // NO_BACKSLASH_ESCAPES does not read it, so there a prepared statement binds them on the server.
     // Where query writes NULL for undefined, execute refuses it
     let result, fields;
-    if (msg.pars?.length && (msg.options?.bindOnly || conn.connection[MySQL.noBackslashEscapesKey]))
+    if (msg.pars?.length && (msg.options?.bindOnly || conn.connection[MySQL.noBackslashEscapesKey])) {
       [result, fields] = await conn.execute(msg.sql, msg.pars.map(p => p === undefined ? null : p));
+      MySQL.readFloatsAsText(result, fields);
+    }
     else
       [result, fields] = await conn.query(msg.sql, msg.pars);
     //
@@ -288,6 +290,31 @@ class MySQL extends DataModel
  * @type {Symbol}
  */
 MySQL.noBackslashEscapesKey = Symbol("noBackslashEscapes");
+
+
+/**
+ * Gives the FLOAT columns of the rows read by execute the values query reads. The binary protocol
+ * carries the double of the stored binary value (1.1 comes as 1.100000023841858), the text protocol
+ * the text MySQL writes: 6 significant digits, or the decimals of the column when it declares them.
+ * Without this the same column reads two ways, whether the command has values or not
+ * @param {Object[]} rows - Rows read by execute; nothing to do for the outcome of a write
+ * @param {Object[]} [fields] - Their columns, as mysql2 describes them
+ */
+MySQL.readFloatsAsText = function (rows, fields)
+{
+  let floats = fields?.filter(f => f.type === 4); // FLOAT
+  if (!floats?.length || !Array.isArray(rows))
+    return;
+  //
+  // 31 is the decimals of a column that does not declare them
+  for (let row of rows) {
+    for (let f of floats) {
+      let value = row[f.name];
+      if (typeof value === "number")
+        row[f.name] = parseFloat(f.decimals < 31 ? value.toFixed(f.decimals) : value.toPrecision(6));
+    }
+  }
+};
 
 
 /**
