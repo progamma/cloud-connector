@@ -302,8 +302,10 @@ MySQL.noBackslashEscapesKey = Symbol("noBackslashEscapes");
  */
 MySQL.readFloatsAsText = function (rows, fields)
 {
-  let floats = fields?.filter(f => f.type === 4); // FLOAT
-  if (!floats?.length || !Array.isArray(rows))
+  // A row keeps, of the columns with the same name, the last one: its column is the one that counts
+  let columns = new Map(fields?.map(f => [f.name, f]));
+  let floats = [...columns.values()].filter(f => f.type === 4); // FLOAT
+  if (!floats.length || !Array.isArray(rows))
     return;
   //
   // 31 is the decimals of a column that does not declare them
