@@ -137,6 +137,7 @@ class ODBC extends DataModel
    * @param {Object} msg - Message containing SQL and parameters
    * @param {String} msg.sql - SQL statement to execute
    * @param {Array} [msg.pars] - Query parameters
+   * @param {Object} [msg.options] - bindOnly refuses to write the values into the text
    * @returns {Promise<Object>} Result set with cols, rows, rowsAffected, and insertId
    */
   async _execute(conn, msg)
@@ -145,6 +146,8 @@ class ODBC extends DataModel
     //
     // Check if parametric queries are supported
     if (pars?.length > 0 && !(await this.isQueryParametricSupported(conn))) {
+      if (msg.options?.bindOnly)
+        throw new Error("The ODBC driver of this database does not accept parameters: a command with values cannot run on it");
       // If not supported, directly bind parameters
       sql = this.bindParameters(sql, pars);
       pars = [];

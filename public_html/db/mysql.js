@@ -104,18 +104,51 @@ class MySQL extends DataModel
     //
     // Date, time and datetime -> string
     this.connectionOptions.dateStrings = true;
+    //
+    // How many prepared statements each connection keeps open on the server: mysql2 closes the least
+    // recently used beyond it, and its own default (16000 for each connection) would reach the limit of
+    // the server, max_prepared_stmt_count, which is one for all the connections. The configuration can say otherwise
+    this.connectionOptions.maxPreparedStatements ??= MySQL.maxPreparedStatements;
   }
 
 
   /**
-   * Opens a connection to the MySQL database from the connection pool
+   * Opens a connection to the MySQL database from the connection pool, and takes from its session
+   * whether the backslash escapes inside a literal
    * @private
    * @returns {Promise<Object>} Database connection object from the pool
    * @throws {Error} Connection errors from the MySQL driver
    */
   async _openConnection()
   {
-    return await this.pool.getConnection();
+    let conn = await this.pool.getConnection();
+    //
+    // The mode is read once for each physical connection, after the login: the handshake carries the
+    // global one, and the server can change it before the first command (init_connect)
+    if (conn.connection[MySQL.noBackslashEscapesKey] === undefined) {
+      try {
+        let [rows] = await conn.query("select @@session.sql_mode as sqlMode");
+        conn.connection[MySQL.noBackslashEscapesKey] = /\bNO_BACKSLASH_ESCAPES\b/i.test(rows[0].sqlMode);
+      }
+      catch (e) {
+        conn.release();
+        throw e;
+      }
+    }
+    return conn;
+  }
+
+
+  /**
+   * Tells the cloud application whether the session runs with NO_BACKSLASH_ESCAPES: it decides how the
+   * application writes a literal
+   * @private
+   * @param {Object} conn - Connection just opened
+   * @returns {Object} Session information
+   */
+  _describeSession(conn)
+  {
+    return {noBackslashEscapes: conn.connection[MySQL.noBackslashEscapesKey]};
   }
 
 
@@ -172,11 +205,21 @@ class MySQL extends DataModel
    * @param {Object} msg - Message containing SQL and parameters
    * @param {String} msg.sql - SQL statement to execute
    * @param {Array} [msg.pars] - Query parameters
+   * @param {Object} [msg.options] - bindOnly keeps the values out of the text of the command
    * @returns {Promise<Object>} Result set with cols, rows, rowsAffected, and insertId
    */
   async _execute(conn, msg)
   {
-    let [result, fields] = await conn.query(msg.sql, msg.pars);
+    // query writes the values into the text on the client, protected by the backslash: a session with
+    // NO_BACKSLASH_ESCAPES does not read it, so there a prepared statement binds them on the server.
+    // Where query writes NULL for undefined, execute refuses it
+    let result, fields;
+    if (msg.pars?.length && (msg.options?.bindOnly || conn.connection[MySQL.noBackslashEscapesKey])) {
+      [result, fields] = await conn.execute(msg.sql, msg.pars.map(p => p === undefined ? null : p));
+      MySQL.readFloatsAsText(result, fields);
+    }
+    else
+      [result, fields] = await conn.query(msg.sql, msg.pars);
     //
     let rs = {
       cols: [],
@@ -240,6 +283,45 @@ class MySQL extends DataModel
     await conn.rollback();
   }
 }
+
+
+/**
+ * Where a physical connection keeps whether its session runs with NO_BACKSLASH_ESCAPES
+ * @type {Symbol}
+ */
+MySQL.noBackslashEscapesKey = Symbol("noBackslashEscapes");
+
+
+/**
+ * Gives the FLOAT columns of the rows read by execute the values query reads. The binary protocol
+ * carries the double of the stored binary value (1.1 comes as 1.100000023841858), the text protocol
+ * the text MySQL writes: 6 significant digits, or the decimals of the column when it declares them.
+ * Without this the same column reads two ways, whether the command has values or not
+ * @param {Object[]} rows - Rows read by execute; nothing to do for the outcome of a write
+ * @param {Object[]} [fields] - Their columns, as mysql2 describes them
+ */
+MySQL.readFloatsAsText = function (rows, fields)
+{
+  let floats = fields?.filter(f => f.type === 4); // FLOAT
+  if (!floats?.length || !Array.isArray(rows))
+    return;
+  //
+  // 31 is the decimals of a column that does not declare them
+  for (let row of rows) {
+    for (let f of floats) {
+      let value = row[f.name];
+      if (typeof value === "number")
+        row[f.name] = parseFloat(f.decimals < 31 ? value.toFixed(f.decimals) : value.toPrecision(6));
+    }
+  }
+};
+
+
+/**
+ * How many prepared statements each connection keeps open on the server
+ * @type {Number}
+ */
+MySQL.maxPreparedStatements = 100;
 
 
 // Export module for node
