@@ -108,14 +108,42 @@ class MySQL extends DataModel
 
 
   /**
-   * Opens a connection to the MySQL database from the connection pool
+   * Opens a connection to the MySQL database from the connection pool, and takes from its session
+   * whether the backslash escapes inside a literal
    * @private
    * @returns {Promise<Object>} Database connection object from the pool
    * @throws {Error} Connection errors from the MySQL driver
    */
   async _openConnection()
   {
-    return await this.pool.getConnection();
+    let conn = await this.pool.getConnection();
+    //
+    // The mode is read once for each physical connection, after the login: the handshake carries the
+    // global one, and the server can change it before the first command (init_connect)
+    if (conn.connection[MySQL.noBackslashEscapesKey] === undefined) {
+      try {
+        let [rows] = await conn.query("select @@session.sql_mode as sqlMode");
+        conn.connection[MySQL.noBackslashEscapesKey] = /\bNO_BACKSLASH_ESCAPES\b/i.test(rows[0].sqlMode);
+      }
+      catch (e) {
+        conn.release();
+        throw e;
+      }
+    }
+    return conn;
+  }
+
+
+  /**
+   * Tells the cloud application whether the session runs with NO_BACKSLASH_ESCAPES: it decides how the
+   * application writes a literal
+   * @private
+   * @param {Object} conn - Connection just opened
+   * @returns {Object} Session information
+   */
+  _describeSession(conn)
+  {
+    return {noBackslashEscapes: conn.connection[MySQL.noBackslashEscapesKey]};
   }
 
 
@@ -172,11 +200,19 @@ class MySQL extends DataModel
    * @param {Object} msg - Message containing SQL and parameters
    * @param {String} msg.sql - SQL statement to execute
    * @param {Array} [msg.pars] - Query parameters
+   * @param {Object} [msg.options] - bindOnly keeps the values out of the text of the command
    * @returns {Promise<Object>} Result set with cols, rows, rowsAffected, and insertId
    */
   async _execute(conn, msg)
   {
-    let [result, fields] = await conn.query(msg.sql, msg.pars);
+    // query writes the values into the text on the client, protected by the backslash: a session with
+    // NO_BACKSLASH_ESCAPES does not read it, so there a prepared statement binds them on the server.
+    // Where query writes NULL for undefined, execute refuses it
+    let result, fields;
+    if (msg.pars?.length && (msg.options?.bindOnly || conn.connection[MySQL.noBackslashEscapesKey]))
+      [result, fields] = await conn.execute(msg.sql, msg.pars.map(p => p === undefined ? null : p));
+    else
+      [result, fields] = await conn.query(msg.sql, msg.pars);
     //
     let rs = {
       cols: [],
@@ -240,6 +276,13 @@ class MySQL extends DataModel
     await conn.rollback();
   }
 }
+
+
+/**
+ * Where a physical connection keeps whether its session runs with NO_BACKSLASH_ESCAPES
+ * @type {Symbol}
+ */
+MySQL.noBackslashEscapesKey = Symbol("noBackslashEscapes");
 
 
 // Export module for node

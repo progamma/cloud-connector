@@ -111,8 +111,7 @@ class DataModel
   {
     switch (msg.cmd) {
       case DataModel.commandTypes.open:
-        await this.openConnection(msg);
-        break;
+        return await this.openConnection(msg);
 
       case DataModel.commandTypes.close:
         await this.closeConnection(msg);
@@ -435,6 +434,7 @@ class DataModel
    * @param {Object} msg - Message object containing connection parameters
    * @param {String} msg.cid - Connection ID for tracking this connection
    * @param {Server} msg.server - Server instance associated with this connection
+   * @returns {Promise<Object|undefined>} What the cloud application needs to know about the session, if anything
    * @throws {Error} Throws error if driver module not found or connection fails
    */
   async openConnection(msg)
@@ -445,8 +445,22 @@ class DataModel
     //
     await this.getPool();
     //
-    this.connections[msg.cid] = await this._openConnection();
-    this.connections[msg.cid].server = msg.server;
+    let conn = await this._openConnection();
+    this.connections[msg.cid] = conn;
+    conn.server = msg.server;
+    return this._describeSession(conn);
+  }
+
+
+  /**
+   * Describes the session of a connection just opened to the cloud application, for a driver whose way
+   * of writing a command depends on it
+   * @private
+   * @param {Object} conn - Connection just opened
+   * @returns {Object|undefined} Session information, nothing by default
+   */
+  _describeSession(conn)
+  {
   }
 
 
