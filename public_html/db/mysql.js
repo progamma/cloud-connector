@@ -104,6 +104,11 @@ class MySQL extends DataModel
     //
     // Date, time and datetime -> string
     this.connectionOptions.dateStrings = true;
+    //
+    // How many prepared statements each connection keeps open on the server: mysql2 closes the least
+    // recently used beyond it, and its own default (16000 for each connection) would reach the limit of
+    // the server, max_prepared_stmt_count, which is one for all the connections
+    this.connectionOptions.maxPreparedStatements = MySQL.maxPreparedStatements;
   }
 
 
@@ -283,6 +288,13 @@ class MySQL extends DataModel
  * @type {Symbol}
  */
 MySQL.noBackslashEscapesKey = Symbol("noBackslashEscapes");
+
+
+/**
+ * How many prepared statements each connection keeps open on the server
+ * @type {Number}
+ */
+MySQL.maxPreparedStatements = 100;
 
 
 // Export module for node
