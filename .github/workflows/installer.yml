@@ -82,6 +82,10 @@ jobs:
         working-directory: installer
         run: npm ci
 
+      - name: Run installer tests
+        working-directory: installer
+        run: npm test
+
       - name: Build
         working-directory: installer
         run: node build/build.js

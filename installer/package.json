@@ -8,6 +8,7 @@
     "start": "node src/main.js",
     "payload": "node build/build.js --payload-only",
     "build": "node build/build.js",
+    "test": "node --test",
     "lint": "eslint ."
   },
   "devDependencies": {
