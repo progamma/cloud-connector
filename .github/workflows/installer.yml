@@ -8,13 +8,8 @@ name: Installer
 # carry the wrong binary or none at all, and nothing would say so until somebody tried to open an
 # ODBC datamodel.
 #
-# Run it by hand from the Actions tab, or let a published release run it: in that case the
-# installers are attached to the release as they are built.
-#
-# All but the Windows one. That is signed with the Pro Gamma certificate, whose key is on Certum's
-# SimplySign and wants a confirmation on a phone for every signature: there is nobody here to give
-# it. The Windows installer is built unsigned and kept as an artifact, and whoever releases signs it
-# with installer/build/sign.js, which also attaches it to the release.
+# Release builds publish Linux. The signing Mac takes the Windows and macOS
+# artifacts from this run. Manual builds only produce artifacts.
 
 on:
   workflow_dispatch:
@@ -22,31 +17,14 @@ on:
     types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
 
-    # The answer to a question, and not the certificate it is asked about.
-    #
-    # Something has to be here, because the `env` context a step's own `if` can see holds the
-    # workflow's and the job's variables and never the step's own: read from there, a secret is
-    # null, and Actions compares a null to an empty string by turning both into zero, so
-    # `env.X != ''` is false however the secrets are set and the signing never runs at all.
-    #
-    # But a job variable is in the environment of every step, not only of the one that wants it -
-    # `npm ci` for the connector and for each plugin among them, which is the install script of
-    # every dependency in that tree. A code signing certificate is the most valuable thing that
-    # passes through this workflow and it has no business being readable there. So what travels
-    # is `true` or `false`, and the certificate stays inside the step that signs.
-    env:
-      HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE_P12 != '' }}
-
     strategy:
-      # One platform failing must not take the others down: three signed installers and a
-      # message about the fourth is a better day than nothing at all
       fail-fast: false
       matrix:
         include:
@@ -58,11 +36,11 @@ jobs:
             label: Linux x64
             artifact: cc-installer-linux-x64
             file: cc-installer
-          - os: macos-13
+          - os: macos-15-intel
             label: macOS x64
             artifact: cc-installer-darwin-x64
             file: cc-installer
-          - os: macos-14
+          - os: macos-15
             label: macOS arm64
             artifact: cc-installer-darwin-arm64
             file: cc-installer
@@ -70,8 +48,16 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
-        # The build asks git which files belong to the connector, so a shallow checkout of the
-        # tree alone would not do
+        with:
+          persist-credentials: false
+
+      - name: Check release sources
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          test -f public_html/configserver.js
+          test -f public_html/configpage/index.html
+          node -e 'if (require("./public_html/package.json").version !== process.env.GITHUB_REF_NAME + ".0") process.exit(1)'
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -96,84 +82,13 @@ jobs:
         working-directory: installer
         run: npm ci
 
+      - name: Run installer tests
+        working-directory: installer
+        run: npm test
+
       - name: Build
         working-directory: installer
         run: node build/build.js
-
-      # --- signing -----------------------------------------------------------------------
-      # The secret names below are what this workflow expects the certificates to be stored under,
-      # in the repository's or the organisation's settings. The step stands aside when its secret
-      # is not there, so that a build can be run before they are in place: what comes out is then
-      # unsigned, which is fine to test with and is refused by the publishing step further down.
-      #
-      # Nothing signs Windows here: see the top of this file, and installer/build/sign.js
-
-      - name: Sign and notarise (macOS)
-        if: runner.os == 'macOS' && env.HAS_APPLE_CERT == 'true'
-        env:
-          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-          PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          APPLE_TEAM: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          security create-keychain -p actions "$keychain"
-          security set-keychain-settings -lut 900 "$keychain"
-          security unlock-keychain -p actions "$keychain"
-          echo "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
-          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k actions "$keychain"
-          security list-keychain -d user -s "$keychain"
-          # The runtime the installer is made of writes files and runs programs, so the hardened
-          # runtime is on and the entitlements say what it is allowed to do
-          codesign --force --timestamp --options runtime \
-            --entitlements installer/build/entitlements.plist \
-            --sign "$IDENTITY" "installer/build/out/${{ matrix.file }}"
-          codesign --verify --strict --verbose=2 "installer/build/out/${{ matrix.file }}"
-          # Notarisation works on an archive, not on a bare executable
-          ditto -c -k --keepParent "installer/build/out/${{ matrix.file }}" "$RUNNER_TEMP/notarise.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notarise.zip" \
-            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM" --wait
-          # A bare executable cannot be stapled: Gatekeeper checks it against Apple online. What
-          # is stapled is the disk image, if one is ever published
-          security delete-keychain "$keychain"
-          rm -f "$RUNNER_TEMP/signing.p12"
-
-      # Asked of the file, not deduced from whether the signing step ran: a step that was skipped
-      # and a step that signed nothing look the same from the outside
-      - name: Is it signed?
-        id: signature
-        shell: bash
-        run: |
-          cd installer/build/out
-          ls -la ${{ matrix.file }}
-          signed=false
-          case "$RUNNER_OS" in
-            Windows)
-              status=$(powershell -NoProfile -Command \
-                "(Get-AuthenticodeSignature '${{ matrix.file }}').Status")
-              echo "Authenticode: $status"
-              [ "$status" = "Valid" ] && signed=true
-              ;;
-            macOS)
-              # --strict, and the ad-hoc signature the build applies must not count as signed
-              if codesign --verify --strict "${{ matrix.file }}" 2>&1 &&
-                 ! codesign --display --verbose=2 "${{ matrix.file }}" 2>&1 | grep -qi "adhoc"; then
-                signed=true
-              fi
-              codesign --display --verbose=2 "${{ matrix.file }}" 2>&1 | grep -i "authority" || true
-              ;;
-            Linux)
-              # An ELF carries no signature of its own: on Linux it is the package that is signed,
-              # and this is not one. Nothing to check, and nothing to refuse further down
-              signed=notApplicable
-              ;;
-          esac
-          echo "signed=$signed" >> "$GITHUB_OUTPUT"
-          echo "signed: $signed"
 
       - name: Keep it
         uses: actions/upload-artifact@v4
@@ -183,26 +98,29 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # Not the Windows one: unsigned it would be refused below anyway, and signed it arrives
-      # from installer/build/sign.js, under the same name this would give it
-      - name: Attach it to the release
-        if: github.event_name == 'release' && runner.os != 'Windows'
-        shell: bash
+  publish-linux:
+    needs: build
+    if: ${{ !cancelled() && github.event_name == 'release' && !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc-installer-linux-x64
+      - name: Attach Linux to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          # Published is forever: somebody downloads it and Windows or Gatekeeper asks who made it.
-          # This is the gate, and it is a step and not a comment, because a comment stops nobody
-          if [ "${{ steps.signature.outputs.signed }}" = "false" ]; then
-            echo "::error::The $RUNNER_OS installer is not signed, so it is not being published." \
-                 "Set the signing secrets and run this again."
-            exit 1
+          name=cc-installer-linux-x64
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+            --jq '.assets[] | select(.name == "cc-installer-linux-x64") | .digest')
+          if [ -n "$current" ]; then
+            test "$current" = "sha256:$(sha256sum cc-installer | cut -d ' ' -f1)"
+          else
+            mv cc-installer "$name"
+            gh release upload "$TAG" "$name" --repo "$GITHUB_REPOSITORY"
           fi
-          cd installer/build/out
-          # Named after the platform, because a release page with four files called cc-installer
-          # is a release page nobody can download from
-          name="${{ matrix.artifact }}${{ runner.os == 'Windows' && '.exe' || '' }}"
-          mv "${{ matrix.file }}" "$name"
-          gh release upload "${{ github.event.release.tag_name }}" "$name" --clobber \
-            --repo "${{ github.repository }}"
