@@ -6,7 +6,9 @@
 
 const fs = require("fs");
 const path = require("path");
-const {spawnSync} = require("child_process");
+const crypto = require("crypto");
+const os = require("os");
+const {execFileSync, spawnSync} = require("child_process");
 
 
 /**
@@ -17,9 +19,8 @@ const {spawnSync} = require("child_process");
  *
  * **It runs on a person's machine, not in the workflow.** The certificate is the one INDE.exe is
  * signed with: Certum, and its private key is on SimplySign, Certum's remote HSM. signtool reaches
- * it through SimplySign Desktop, which has to be logged in, and every signature waits for a
- * confirmation on the SimplySign app of a phone. Nobody is there to confirm on a GitHub runner,
- * so the workflow builds the Windows installer unsigned and leaves it to this.
+ * it through SimplySign Desktop after the operator signs in with the mobile app. The workflow
+ * builds the unsigned installer for signing on either Windows or macOS.
  *
  * Nothing secret is in here. The thumbprint names the certificate, it does not unlock it: what
  * does is the SimplySign login and the phone.
@@ -34,7 +35,7 @@ class Sign
   // certificate expires: without one, every installer already downloaded stops being trusted on
   // the day it lapses
   static timestamp = "http://time.certum.pl";
-  // The name the workflow gives the Windows installer on a release page, beside the other three
+  // Both signing platforms use the same release asset name
   static releaseName = "cc-installer-win-x64.exe";
 
 
@@ -48,8 +49,8 @@ class Sign
       switch (argv[i]) {
         case "--release":
           this.options.release = argv[++i];
-          if (!this.options.release)
-            throw new Error("--release needs the tag of the release, as in --release v26.6.0");
+          if (!/^\d+\.\d+$/.test(this.options.release))
+            throw new Error("Expected a release tag, as in --release 26.6");
           break;
 
         default:
@@ -84,6 +85,15 @@ class Sign
       throw new Error(`There is no ${this.file} to sign. Build it with node build/build.js, or ` +
               "download it from the Installer workflow.");
     //
+    if (this.options.release)
+      this.publish(this.options.release);
+    else
+      this.sign();
+  }
+
+
+  sign()
+  {
     this.say(`signing ${this.file}`);
     this.say("  SimplySign Desktop has to be logged in: confirm on the phone when the app asks");
     let answer = spawnSync(Sign.signtool(), ["sign", "/sha1", Sign.thumbprint, "/tr", Sign.timestamp,
@@ -100,8 +110,6 @@ class Sign
     }
     //
     this.check();
-    if (this.options.release)
-      this.attach(this.options.release);
   }
 
 
@@ -147,32 +155,72 @@ class Sign
   }
 
 
-  /**
-   * Puts the signed installer on a release, under the name the workflow gives it.
-   * @param {String} tag - Tag of the release
-   */
-  attach(tag)
+  gh(...args)
   {
-    let named = path.join(path.dirname(this.file), Sign.releaseName);
-    if (named !== this.file)
+    return execFileSync("gh", args, {encoding: "utf8", cwd: __dirname});
+  }
+
+
+  /**
+   * Check the release before signing and again after uploading.
+   * @param {String} tag - Tag of the stable release
+   * @returns {Boolean} Whether the release already contains this exact file
+   */
+  published(tag)
+  {
+    let release = JSON.parse(this.gh("api", `repos/{owner}/{repo}/releases/tags/${tag}`));
+    if (release.tag_name !== tag || release.draft || release.prerelease)
+      throw new Error(`Expected a stable release for ${tag}.`);
+    let asset = release.assets.find(item => item.name === Sign.releaseName);
+    if (!asset)
+      return false;
+    let digest = crypto.createHash("sha256").update(fs.readFileSync(this.file)).digest("hex");
+    if (asset.state !== "uploaded" || asset.digest !== `sha256:${digest}`)
+      throw new Error(`Conflicting release asset on ${tag}: ${Sign.releaseName}. Nothing will be replaced.`);
+    return true;
+  }
+
+
+  /**
+   * @param {String} tag - Tag of the stable release
+   */
+  publish(tag)
+  {
+    // Signing again would change the timestamp and therefore the digest.
+    if (this.published(tag)) {
+      this.check();
+      this.say(`${Sign.releaseName} is already on ${tag}`);
+      return;
+    }
+    this.sign();
+    //
+    // Use a private copy so a sibling with the release name is never overwritten.
+    let dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-sign-"));
+    try {
+      let named = path.join(dir, Sign.releaseName);
       fs.copyFileSync(this.file, named);
-    this.say(`attaching it to ${tag} as ${Sign.releaseName}`);
-    let answer = spawnSync("gh", ["release", "upload", tag, named, "--clobber"],
-            {encoding: "utf8", cwd: __dirname});
-    if (answer.error)
-      throw new Error(`Could not run gh: ${answer.error.message}. The signed file is ${named}: ` +
-              "attach it to the release by hand.");
-    if (answer.status !== 0)
-      throw new Error(`gh release upload failed:\n${(answer.stderr || answer.stdout).trim()}`);
+      this.say(`attaching it to ${tag} as ${Sign.releaseName}`);
+      this.gh("release", "upload", tag, named);
+    }
+    finally {
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+    if (!this.published(tag))
+      throw new Error(`Missing ${Sign.releaseName} on ${tag} after upload.`);
     this.say("  done");
   }
 }
 
 
-try {
-  new Sign(process.argv.slice(2)).make();
-}
-catch (e) {
-  console.error(`\n${e.message}`);
-  process.exit(1);
+module.exports = Sign;
+
+
+if (require.main === module) {
+  try {
+    new Sign(process.argv.slice(2)).make();
+  }
+  catch (e) {
+    console.error(`\n${e.message}`);
+    process.exitCode = 1;
+  }
 }

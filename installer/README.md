@@ -165,7 +165,10 @@ that release, downloaded with `gh run download <run id> -n cc-installer-win-x64`
 After signing it reads the signature back from the file and stops unless it is valid, made with the
 Pro Gamma certificate, and timestamped: a signature with no timestamp stops being trusted the day the
 certificate expires, and with it every installer already downloaded. `--release` attaches it as
-`cc-installer-win-x64.exe`, and needs `gh` logged in.
+`cc-installer-win-x64.exe` to an existing stable release and needs `gh` logged in.
+The script checks the SHA-256 digest after uploading. If the asset already exists, it checks
+that the local file matches it and has a valid signature, without signing again. A different
+file stops the command and leaves the published installer in place.
 
 When signtool answers that no certificate was found, SimplySign Desktop is not logged in: the
 certificate is only in the store while it is.
