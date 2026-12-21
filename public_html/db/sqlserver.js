@@ -217,7 +217,14 @@ class SQLServer extends DataModel
       req.input("P" + (i + 1), parameters[i]);
     //
     // Execute the statement
-    let result = await req.query(sql);
+    let result;
+    conn.request = req;
+    try {
+      result = await req.query(sql);
+    }
+    finally {
+      delete conn.request;
+    }
     //
     let rs = {};
     if (result.recordset && !req.multiple) {
@@ -240,6 +247,17 @@ class SQLServer extends DataModel
     }
     //
     return rs;
+  }
+
+
+  /**
+   * Asks the server to stop the request of a connection (attention signal)
+   * @private
+   * @param {Object} conn - Connection running the request
+   */
+  async _cancel(conn)
+  {
+    conn.request?.cancel();
   }
 
 

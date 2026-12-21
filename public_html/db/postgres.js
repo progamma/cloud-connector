@@ -215,6 +215,26 @@ class Postgres extends DataModel
 
 
   /**
+   * Asks the server to stop the statement of a connection, by the process serving it
+   * @private
+   * @param {Object} conn - PostgreSQL connection running the statement
+   */
+  async _cancel(conn)
+  {
+    // The connection of the statement is busy with it, and the pool may have no other one free: the
+    // request travels on a connection of its own
+    let client = new pg.Client(this.connectionOptions);
+    await client.connect();
+    try {
+      await client.query("select pg_catalog.pg_cancel_backend($1)", [conn.processID]);
+    }
+    finally {
+      await client.end();
+    }
+  }
+
+
+  /**
    * Begins a database transaction using PostgreSQL's BEGIN statement.
    * @private
    * @param {Object} conn - PostgreSQL connection object

@@ -124,11 +124,13 @@ class MySQL extends DataModel
     let conn = await this.pool.getConnection();
     //
     // The mode is read once for each physical connection, after the login: the handshake carries the
-    // global one, and the server can change it before the first command (init_connect)
+    // global one, and the server can change it before the first command (init_connect). With it the
+    // server the connection has reached, which a request to stop its statement must reach too
     if (conn.connection[MySQL.noBackslashEscapesKey] === undefined) {
       try {
         let [rows] = await conn.query("select @@session.sql_mode as sqlMode");
         conn.connection[MySQL.noBackslashEscapesKey] = /\bNO_BACKSLASH_ESCAPES\b/i.test(rows[0].sqlMode);
+        conn.connection[MySQL.serverKey] = await MySQL.readServer(conn);
       }
       catch (e) {
         conn.release();
@@ -249,6 +251,30 @@ class MySQL extends DataModel
 
 
   /**
+   * Stops the statement of a connection on the server (KILL QUERY of its thread)
+   * @private
+   * @param {Object} conn - MySQL connection running the statement
+   */
+  async _cancel(conn)
+  {
+    // The connection of the statement is busy with it, and the pool may have no other one free: the
+    // request travels on a connection of its own. A thread id names a session of one server: where the
+    // request reaches another one, or the server does not say which it is, the id may be of a
+    // statement of someone else, and the statement runs to its end
+    let server = conn.connection[MySQL.serverKey];
+    let client = await global["mysql2/promise"].createConnection(this.connectionOptions);
+    try {
+      if (!server || await MySQL.readServer(client) !== server)
+        throw new Error("the request to stop it would not reach the server running it");
+      await client.query(`KILL QUERY ${Number(conn.connection.threadId)}`);
+    }
+    finally {
+      await client.end();
+    }
+  }
+
+
+  /**
    * Begins a database transaction on the MySQL connection.
    * @private
    * @param {Object} conn - MySQL connection object
@@ -290,6 +316,33 @@ class MySQL extends DataModel
  * @type {Symbol}
  */
 MySQL.noBackslashEscapesKey = Symbol("noBackslashEscapes");
+
+
+/**
+ * Where a physical connection keeps the server it reached (readServer)
+ * @type {Symbol}
+ */
+MySQL.serverKey = Symbol("server");
+
+
+/**
+ * Reads which server a connection has reached, as the server itself says on it: behind a proxy or a
+ * balancer the thread id of the handshake may be another one, and there nothing is said
+ * @param {Object} conn - Connection, idle
+ * @returns {Promise<String|null>} host:port:server_id, or null when it cannot be told
+ */
+MySQL.readServer = async function (conn)
+{
+  try {
+    let [[row]] = await conn.query("select @@hostname as host, @@port as port, @@server_id as id, connection_id() as thread");
+    if (row?.host == null || row.port == null || Number(row.thread) !== conn.threadId)
+      return null;
+    return `${row.host}:${row.port}:${row.id}`;
+  }
+  catch {
+    return null;
+  }
+};
 
 
 /**

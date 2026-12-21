@@ -11,7 +11,7 @@
     "fs-extra": "11.4.0",
     "mssql": "12.7.0",
     "mysql2": "3.24.3",
-    "odbc": "2.5.0",
+    "odbc": "2.6.0",
     "oracledb": "7.0.1",
     "pg": "8.23.0",
     "socket.io-client": "4.8.3",
