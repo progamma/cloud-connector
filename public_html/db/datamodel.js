@@ -53,7 +53,8 @@ class DataModel
     listTablePrimaryKeys: "listTablePrimaryKeys",
     listTableColumns: "listTableColumns",
     listTableForeignKeys: "listTableForeignKeys",
-    ping: "ping"
+    ping: "ping",
+    cancel: "cancel"
   };
 
   /**
@@ -146,6 +147,10 @@ class DataModel
 
       case DataModel.commandTypes.ping:
         this.ping(msg);
+        break;
+
+      case DataModel.commandTypes.cancel:
+        await this.cancel(msg);
         break;
 
       default:
@@ -508,9 +513,47 @@ class DataModel
     });
     //
     let startTime = new Date();
-    let rs = await this._execute(conn, msg);
+    let rs;
+    conn.executing = true;
+    try {
+      rs = await this._execute(conn, msg);
+    }
+    finally {
+      conn.executing = false;
+    }
     rs.times = {qry: (new Date()).getTime() - startTime.getTime()};
     return rs;
+  }
+
+
+  /**
+   * Stops on the database the statement running on a connection. The cloud application sends the
+   * next command of the connection only after the answer: the answer comes once the request has
+   * reached the database, so that it cannot stop that command in place of this one
+   * @param {Object} msg - Message object
+   * @param {String} msg.cid - Connection ID identifying the database connection
+   * @throws {Error} Throws error if the database cannot be asked to stop the statement
+   */
+  async cancel(msg)
+  {
+    // The statement has already ended, or the connection has been closed: nothing to stop
+    let conn = this.connections[msg.cid];
+    if (!conn?.executing)
+      return;
+    //
+    await this._cancel(conn);
+  }
+
+
+  /**
+   * Asks the database to stop the statement running on a connection. A statement stopped fails with
+   * the error of the database
+   * @private
+   * @param {Object} conn - Connection running the statement
+   */
+  async _cancel(conn)
+  {
+    throw new Error(`${this.class} cannot stop a running statement`);
   }
 
 

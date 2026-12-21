@@ -181,6 +181,20 @@ class ODBC extends DataModel
 
 
   /**
+   * Cancels the statement of a connection through the driver (SQLCancel)
+   * @private
+   * @param {Object} conn - ODBC connection running the statement
+   */
+  async _cancel(conn)
+  {
+    // Updating the code alone leaves the module installed before: cancel came with odbc 2.6.0
+    if (typeof conn.cancel !== "function")
+      throw new Error("the odbc module of the connector cannot stop it: update its node modules");
+    await conn.cancel();
+  }
+
+
+  /**
    * Checks if the ODBC driver supports parametric queries.
    * Tests driver capability on first call and caches the result.
    * @param {Object} conn - ODBC connection object

@@ -195,7 +195,7 @@ This project uses Socket.IO messages instead of REST APIs:
 
 ### Database Connectors
 Each database type extends the base `DataModel` class:
-- Commands: `open`, `close`, `execute`, `begin`, `commit`, `rollback`
+- Commands: `open`, `close`, `execute`, `begin`, `commit`, `rollback`, `cancel` (stops the statement running on a connection)
 - Metadata: `listTables`, `listTableColumns`, `listTablePrimaryKeys`, `listTableForeignKeys`
 - Connection pooling with configurable limits
 - API key validation for all operations

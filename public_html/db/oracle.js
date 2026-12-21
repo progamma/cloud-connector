@@ -299,6 +299,17 @@ class Oracle extends DataModel
 
 
   /**
+   * Interrupts the statement of a connection (break)
+   * @private
+   * @param {Object} conn - Oracle connection running the statement
+   */
+  async _cancel(conn)
+  {
+    await conn.breakExecution();
+  }
+
+
+  /**
    * Converts Oracle-specific data types to JavaScript values.
    * Handles special date/time conversions with DST adjustments.
    * @param {*} value - Raw value from Oracle database
