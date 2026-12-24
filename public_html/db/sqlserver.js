@@ -226,8 +226,17 @@ class SQLServer extends DataModel
       delete conn.request;
     }
     //
+    // The driver lists the counts in the order the server sends them, and those of the triggers
+    // come before the one of the statement. So the statement is the last count, or the one
+    // before the SCOPE_IDENTITY() select
+    let count = result.rowsAffected[result.rowsAffected.length - (req.multiple ? 2 : 1)];
+    //
     let rs = {};
     if (result.recordset && !req.multiple) {
+      // An UPDATE or DELETE can return rows too (OUTPUT clause, or a trigger with a select)
+      if (/^\s*(update|delete)\s/i.test(sql))
+        rs.rowsAffected = count;
+      //
       // Serialize rows
       rs.cols = Object.keys(result.recordset.columns);
       rs.rows = [];
@@ -240,8 +249,10 @@ class SQLServer extends DataModel
     }
     else {
       // Serialize extra info
-      rs.rowsAffected = result.rowsAffected[0];
-      let row = result.recordsets?.[0]?.[0];
+      rs.rowsAffected = count;
+      //
+      // The identity is in the last recordset, after those of an OUTPUT clause or of a trigger
+      let row = result.recordsets?.at(-1)?.[0];
       if (row && Object.prototype.hasOwnProperty.call(row, "Counter"))
         rs.insertId = row.Counter;
     }
