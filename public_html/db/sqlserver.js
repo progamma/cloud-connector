@@ -119,10 +119,15 @@ class SQLServer extends DataModel
     super(parent, config);
     //
     this.moduleName = "mssql";
-    //
+  }
+
+
+  /** @inheritdoc */
+  _addDriverOptions(options)
+  {
     // Date parsed with local timezone
-    this.connectionOptions.options = this.connectionOptions.options || {};
-    this.connectionOptions.options.useUTC = false;
+    options.options ||= {};
+    options.options.useUTC = false;
   }
 
 

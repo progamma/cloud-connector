@@ -311,11 +311,9 @@ class CloudServer
         if (d.APIKey !== config.APIKey)
           this.configChanged = true;
         //
-        // Verify if the password is changed
-        if (JSON.stringify(d.connectionOptions) !== JSON.stringify(config.connectionOptions)) {
-          d.connectionOptions = config.connectionOptions;
+        // Verify if the connection options (password included) are changed
+        if (d.updateConnectionOptions(config.connectionOptions))
           this.configChanged = true;
-        }
         //
         return;
       }

@@ -101,14 +101,19 @@ class MySQL extends DataModel
     super(parent, config);
     //
     this.moduleName = "mysql2/promise";
-    //
+  }
+
+
+  /** @inheritdoc */
+  _addDriverOptions(options)
+  {
     // Date, time and datetime -> string
-    this.connectionOptions.dateStrings = true;
+    options.dateStrings = true;
     //
     // How many prepared statements each connection keeps open on the server: mysql2 closes the least
     // recently used beyond it, and its own default (16000 for each connection) would reach the limit of
     // the server, max_prepared_stmt_count, which is one for all the connections. The configuration can say otherwise
-    this.connectionOptions.maxPreparedStatements ??= MySQL.maxPreparedStatements;
+    options.maxPreparedStatements ??= MySQL.maxPreparedStatements;
   }
 
 
