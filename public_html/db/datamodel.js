@@ -22,12 +22,12 @@
  *
  * @property {CloudServer} parent - Parent CloudServer instance
  * @property {Object} connections - Active connections mapped by connection ID
+ * @property {Number} runningMessages - Messages of the servers this datamodel is working on
  * @property {Object} pool - Database connection pool
  * @property {String} name - Name of this datamodel instance
  * @property {String} class - Database driver class name
  * @property {String} APIKey - API key for authentication
  * @property {Object} connectionOptions - Database connection parameters, with the ones the driver adds
- * @property {String} configuredOptions - Connection parameters as the configuration has them, in JSON
  * @property {String} moduleName - Node module name for the database driver
  *
  * @param {CloudServer} parent - Parent CloudServer instance
@@ -87,11 +87,12 @@ class DataModel
   {
     this.parent = parent;
     this.connections = {};
+    this.runningMessages = 0;
     //
     for (let k in config)
       this[k] = config[k];
     //
-    this.updateConnectionOptions(this.connectionOptions);
+    this._addDriverOptions(this.connectionOptions);
     //
     if (this.APIKey === "00000000-0000-0000-0000-000000000000") {
       this.parent.log("WARNING", `The APIKey of dataModel '${this.name}' is set to the default value and will be ignored`);
@@ -109,26 +110,6 @@ class DataModel
    */
   _addDriverOptions(options)
   {
-  }
-
-
-  /**
-   * Takes the connection options from the configuration, when it is loaded and when it is reloaded
-   * @param {Object} options - Connection options as the configuration has them, changed in place
-   * @returns {Boolean} True if the configuration has changed them
-   */
-  updateConnectionOptions(options)
-  {
-    // Compared as the configuration has them: the driver adds its own to the ones in use, and so does
-    // its module when it opens the pool (mssql)
-    let configuredOptions = JSON.stringify(options);
-    if (this.configuredOptions === configuredOptions)
-      return false;
-    //
-    this.configuredOptions = configuredOptions;
-    this._addDriverOptions(options);
-    this.connectionOptions = options;
-    return true;
   }
 
 
