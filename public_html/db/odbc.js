@@ -83,8 +83,11 @@ class ODBC extends DataModel
    */
   async _openConnection()
   {
+    let pool = this.pool;
     try {
-      return await this.pool.connect();
+      let conn = await pool.connect();
+      conn.pool = pool;
+      return conn;
     }
     catch (e) {
       if (e.odbcErrors?.[0])
@@ -102,7 +105,13 @@ class ODBC extends DataModel
    */
   async _initPool()
   {
-    return new odbc.pool(this.connectionOptions);
+    let pool = await new odbc.pool(this.connectionOptions);
+    //
+    // The module does not take a failed connection off the ones being created: a pool left empty while
+    // the database is down would wait for it forever, instead of opening another one
+    pool.connectionEmitter.on("connectionError", () => pool.connectionsBeingCreatedCount--);
+    //
+    return pool;
   }
 
 
@@ -129,7 +138,7 @@ class ODBC extends DataModel
     }
     //
     // Without reuseConnections close() already closes the connection
-    let pool = this.pool;
+    let pool = conn.pool;
     if (!pool.reuseConnections)
       return await conn.close();
     //
@@ -139,6 +148,12 @@ class ODBC extends DataModel
     finally {
       // The pool counts the connections it handed out, and would never open the one taken away here
       pool.poolSize--;
+      //
+      // It grows by incrementSize at a time, 10 by default, and only within maxSize: with maxSize 10 it
+      // would not grow again. Nor does it open a connection by itself for who is already waiting
+      pool.incrementSize = 1;
+      if (pool.waitingConnectionWork.length > pool.connectionsBeingCreatedCount)
+        pool.increasePoolSize(1);
     }
   }
 
