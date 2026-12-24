@@ -206,7 +206,9 @@ class SQLServer extends DataModel
     let sql = msg.sql;
     //
     let req = new mssql.Request(conn.transaction || this.pool);
-    if (sql.toLowerCase().includes("insert into ")) {
+    //
+    // Only for an INSERT: the same text can be in the body of a trigger or in a literal
+    if (sql.toLowerCase().trim().startsWith("insert into ")) {
       req.multiple = true;
       sql += "; select SCOPE_IDENTITY() as Counter";
     }
