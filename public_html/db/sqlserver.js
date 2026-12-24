@@ -186,6 +186,33 @@ class SQLServer extends DataModel
   }
 
 
+  /** @inheritdoc */
+  async _discardConnection(conn)
+  {
+    // Outside a transaction the pool has already taken back the connection of each request
+    if (conn.transaction)
+      this.discardTransaction(conn.transaction, conn.transaction._acquiredConnection);
+  }
+
+
+  /**
+   * Closes the physical connection of a transaction: the server session ends and rolls it back. The
+   * pool does not hand out a closed connection, it destroys it when validating it
+   * @param {Object} tr - SQL Server transaction
+   * @param {Object} [physical] - Connection the transaction had acquired, none if the server aborted it
+   */
+  discardTransaction(tr, physical)
+  {
+    physical?.close();
+    //
+    // Still held by the transaction: the pool has to take it back to stop counting it
+    if (tr._acquiredConnection) {
+      tr._acquiredConnection = null;
+      tr.parent.release(physical);
+    }
+  }
+
+
   /**
    * Closes the SQL Server connection pool and releases all resources.
    * @private
@@ -359,7 +386,7 @@ class SQLServer extends DataModel
    */
   async _commitTransaction(conn)
   {
-    await conn.transaction.commit();
+    await this.endTransaction(conn.transaction, "commit");
   }
 
 
@@ -374,7 +401,27 @@ class SQLServer extends DataModel
     let handler = conn.transaction._onRollback;
     if (handler)
       conn.transaction.off("rollback", handler);
-    await conn.transaction.rollback();
+    await this.endTransaction(conn.transaction, "rollback");
+  }
+
+
+  /**
+   * Commits or rolls back a transaction. When the command fails the driver gives the connection back to
+   * the pool by itself, maybe with the transaction still open: it is closed at once, because by the time
+   * the cloud application asks to discard it the pool may have handed it to someone else
+   * @param {Object} tr - SQL Server transaction
+   * @param {String} command - "commit" or "rollback"
+   */
+  async endTransaction(tr, command)
+  {
+    let physical = tr._acquiredConnection;
+    try {
+      await tr[command]();
+    }
+    catch (e) {
+      this.discardTransaction(tr, physical);
+      throw e;
+    }
   }
 
 

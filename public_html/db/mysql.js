@@ -194,6 +194,15 @@ class MySQL extends DataModel
   }
 
 
+  /** @inheritdoc */
+  async _discardConnection(conn)
+  {
+    // destroy() of the connection would only end the socket, leaving a running statement without an
+    // answer: an error on the socket fails it, makes the pool drop the connection and closes it
+    conn.connection.stream.destroy(new Error("Connection discarded"));
+  }
+
+
   /**
    * Closes the MySQL connection pool and releases all resources.
    * @private

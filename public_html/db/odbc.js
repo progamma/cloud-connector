@@ -118,6 +118,31 @@ class ODBC extends DataModel
   }
 
 
+  /** @inheritdoc */
+  async _discardConnection(conn)
+  {
+    // Closing the connection under a running statement crashes the process: the statement is stopped,
+    // or left to run to its end where the driver cannot stop it
+    if (conn.executing) {
+      await this._cancel(conn).catch(() => {});
+      await conn.executing?.catch(() => {});
+    }
+    //
+    // Without reuseConnections close() already closes the connection
+    let pool = this.pool;
+    if (!pool.reuseConnections)
+      return await conn.close();
+    //
+    try {
+      await conn.nativeClose();
+    }
+    finally {
+      // The pool counts the connections it handed out, and would never open the one taken away here
+      pool.poolSize--;
+    }
+  }
+
+
   /**
    * Closes the ODBC connection pool and releases all resources.
    * @private
