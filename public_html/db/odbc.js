@@ -107,11 +107,9 @@ class ODBC extends DataModel
   {
     let pool = await new odbc.pool(this.connectionOptions);
     //
-    // The module does not take a failed connection off the ones being created: a pool left empty while
-    // the database is down would wait for it forever, instead of opening another one
-    // And it gives the error only to the first one waiting
+    // The module gives the error of a failed connection only to the first one waiting
     pool.connectionEmitter.on("connectionError", () => {
-      pool.connectionsBeingCreatedCount--;
+      pool.failedCount = (pool.failedCount || 0) + 1;
       this.openForWaiting(pool);
     });
     //
@@ -126,6 +124,14 @@ class ODBC extends DataModel
    */
   openForWaiting(pool)
   {
+    // The module does not take the failed connections off the ones being created, and an empty pool
+    // would wait for them forever. With a connection alive they stay counted: who is waiting will get
+    // that one, where trying again on a database that accepts no more of them would give an error
+    if (pool.poolSize === 0) {
+      pool.connectionsBeingCreatedCount -= pool.failedCount || 0;
+      pool.failedCount = 0;
+    }
+    //
     if (pool.waitingConnectionWork.length > pool.connectionsBeingCreatedCount)
       pool.increasePoolSize(1);
   }
