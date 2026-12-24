@@ -109,9 +109,25 @@ class ODBC extends DataModel
     //
     // The module does not take a failed connection off the ones being created: a pool left empty while
     // the database is down would wait for it forever, instead of opening another one
-    pool.connectionEmitter.on("connectionError", () => pool.connectionsBeingCreatedCount--);
+    // And it gives the error only to the first one waiting
+    pool.connectionEmitter.on("connectionError", () => {
+      pool.connectionsBeingCreatedCount--;
+      this.openForWaiting(pool);
+    });
     //
     return pool;
+  }
+
+
+  /**
+   * Opens a connection when someone is waiting for one and none is on its way: the module does it only
+   * when someone else asks for a connection
+   * @param {Object} pool - ODBC connection pool
+   */
+  openForWaiting(pool)
+  {
+    if (pool.waitingConnectionWork.length > pool.connectionsBeingCreatedCount)
+      pool.increasePoolSize(1);
   }
 
 
@@ -150,10 +166,9 @@ class ODBC extends DataModel
       pool.poolSize--;
       //
       // It grows by incrementSize at a time, 10 by default, and only within maxSize: with maxSize 10 it
-      // would not grow again. Nor does it open a connection by itself for who is already waiting
+      // would not grow again
       pool.incrementSize = 1;
-      if (pool.waitingConnectionWork.length > pool.connectionsBeingCreatedCount)
-        pool.increasePoolSize(1);
+      this.openForWaiting(pool);
     }
   }
 
