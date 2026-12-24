@@ -199,6 +199,7 @@ class SQLServer extends DataModel
    * @param {Object} msg - Message containing SQL and parameters
    * @param {String} msg.sql - SQL statement to execute
    * @param {Array} [msg.pars] - Query parameters
+   * @param {Object} [msg.options] - returnsRows is true when the caller reads rows and not the outcome of a write
    * @returns {Promise<Object>} Result set with cols, rows, rowsAffected, and insertId
    */
   async _execute(conn, msg)
@@ -207,8 +208,9 @@ class SQLServer extends DataModel
     //
     let req = new mssql.Request(conn.transaction || this.pool);
     //
-    // Only for an INSERT: the same text can be in the body of a trigger or in a literal
-    if (sql.toLowerCase().trim().startsWith("insert into ")) {
+    // Only for an INSERT: the same text can be in the body of a trigger or in a literal.
+    // Not for a caller that reads the rows of an OUTPUT clause: they would be left out of the answer
+    if (!msg.options?.returnsRows && sql.toLowerCase().trim().startsWith("insert into ")) {
       req.multiple = true;
       sql += "; select SCOPE_IDENTITY() as Counter";
     }
