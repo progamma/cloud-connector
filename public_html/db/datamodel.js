@@ -503,9 +503,10 @@ class DataModel
 
 
   /**
-   * Closes an active database connection and removes it from the connection pool.
+   * Closes an active database connection, giving it back to the connection pool unless it is to be discarded.
    * @param {Object} msg - Message object containing disconnection parameters
    * @param {String} msg.cid - Connection ID identifying the connection to close
+   * @param {Boolean} [msg.discard] - True when the pool must not reuse the connection, whatever state it is in
    * @throws {Error} Throws error if connection closing fails
    */
   async closeConnection(msg)
@@ -515,11 +516,26 @@ class DataModel
       return;
     //
     try {
-      await this._closeConnection(conn);
+      if (msg.discard)
+        await this._discardConnection(conn);
+      else
+        await this._closeConnection(conn);
     }
     finally {
       delete this.connections[msg.cid];
     }
+  }
+
+
+  /**
+   * Closes a connection so that the pool does not reuse it: the database rolls back its transaction.
+   * Drivers whose pool would take it back as it is override this method.
+   * @private
+   * @param {Object} conn - Connection to discard
+   */
+  async _discardConnection(conn)
+  {
+    await this._closeConnection(conn);
   }
 
 
@@ -547,12 +563,12 @@ class DataModel
     //
     let startTime = new Date();
     let rs;
-    conn.executing = true;
+    conn.executing = this._execute(conn, msg);
     try {
-      rs = await this._execute(conn, msg);
+      rs = await conn.executing;
     }
     finally {
-      conn.executing = false;
+      delete conn.executing;
     }
     rs.times = {qry: (new Date()).getTime() - startTime.getTime()};
     return rs;

@@ -162,6 +162,14 @@ class Postgres extends DataModel
   }
 
 
+  /** @inheritdoc */
+  async _discardConnection(conn)
+  {
+    // Releasing with an error makes the pool destroy the client
+    conn.release(true);
+  }
+
+
   /**
    * Closes the PostgreSQL connection pool and releases all resources.
    * @private

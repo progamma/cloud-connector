@@ -83,8 +83,11 @@ class ODBC extends DataModel
    */
   async _openConnection()
   {
+    let pool = this.pool;
     try {
-      return await this.pool.connect();
+      let conn = await pool.connect();
+      conn.pool = pool;
+      return conn;
     }
     catch (e) {
       if (e.odbcErrors?.[0])
@@ -102,7 +105,35 @@ class ODBC extends DataModel
    */
   async _initPool()
   {
-    return new odbc.pool(this.connectionOptions);
+    let pool = await new odbc.pool(this.connectionOptions);
+    //
+    // The module gives the error of a failed connection only to the first one waiting
+    pool.connectionEmitter.on("connectionError", () => {
+      pool.failedCount = (pool.failedCount || 0) + 1;
+      this.openForWaiting(pool);
+    });
+    //
+    return pool;
+  }
+
+
+  /**
+   * Opens a connection when someone is waiting for one and none is on its way: the module does it only
+   * when someone else asks for a connection
+   * @param {Object} pool - ODBC connection pool
+   */
+  openForWaiting(pool)
+  {
+    // The module does not take the failed connections off the ones being created, and an empty pool
+    // would wait for them forever. With a connection alive they stay counted: who is waiting will get
+    // that one, where trying again on a database that accepts no more of them would give an error
+    if (pool.poolSize === 0) {
+      pool.connectionsBeingCreatedCount -= pool.failedCount || 0;
+      pool.failedCount = 0;
+    }
+    //
+    if (pool.waitingConnectionWork.length > pool.connectionsBeingCreatedCount)
+      pool.increasePoolSize(1);
   }
 
 
@@ -115,6 +146,36 @@ class ODBC extends DataModel
   async _closeConnection(conn)
   {
     await conn.close();
+  }
+
+
+  /** @inheritdoc */
+  async _discardConnection(conn)
+  {
+    // Closing the connection under a running statement crashes the process: the statement is stopped,
+    // or left to run to its end where the driver cannot stop it
+    if (conn.executing) {
+      await this._cancel(conn).catch(() => {});
+      await conn.executing?.catch(() => {});
+    }
+    //
+    // Without reuseConnections close() already closes the connection
+    let pool = conn.pool;
+    if (!pool.reuseConnections)
+      return await conn.close();
+    //
+    try {
+      await conn.nativeClose();
+    }
+    finally {
+      // The pool counts the connections it handed out, and would never open the one taken away here
+      pool.poolSize--;
+      //
+      // It grows by incrementSize at a time, 10 by default, and only within maxSize: with maxSize 10 it
+      // would not grow again
+      pool.incrementSize = 1;
+      this.openForWaiting(pool);
+    }
   }
 
 
