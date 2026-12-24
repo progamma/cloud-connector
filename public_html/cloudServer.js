@@ -33,6 +33,7 @@ const dbDrivers = require("./db/drivers");
  * @property {ConfigServer} configServer - Server of the local configuration page
  * @property {Array} servers - List of connected remote servers (IDE/apps)
  * @property {Array} datamodels - List of configured database connections
+ * @property {Array} replacedDatamodels - Datamodels the configuration has changed or removed, kept until nobody uses them
  * @property {Array} fileSystems - List of configured file system shares
  * @property {Array} plugins - List of loaded plugins
  * @property {Logger} logger - Logger instance for centralized logging
@@ -67,6 +68,7 @@ class CloudServer
   {
     this.servers = [];
     this.datamodels = [];
+    this.replacedDatamodels = [];
     this.fileSystems = [];
     this.plugins = [];
     this.logger = new Logger();
@@ -275,8 +277,28 @@ class CloudServer
 
 
   /**
+   * Looks for a resource already loaded with the very same configuration, and takes it off the ones to
+   * be replaced or removed
+   * @param {Array} oldResources - Resources loaded before, changed in place
+   * @param {Object} config - Configuration of the resource
+   * @param {String} loadedConfig - The same configuration in JSON
+   * @returns {Boolean} True if the resource is there and can stay as it is
+   */
+  keepUnchanged(oldResources, config, loadedConfig)
+  {
+    let index = oldResources.findIndex(r => r.name === config.name && r.loadedConfig === loadedConfig);
+    if (index === -1)
+      return false;
+    //
+    oldResources.splice(index, 1);
+    return true;
+  }
+
+
+  /**
    * Creates all configured database connections (datamodels).
-   * Initializes new datamodels and removes ones no longer in configuration.
+   * Initializes new datamodels, replaces the ones whose configuration has changed and removes ones
+   * no longer in configuration.
    * @param {Object} config - Configuration object containing datamodels array
    */
   async createDataModels(config)
@@ -285,39 +307,58 @@ class CloudServer
     //
     config.datamodels?.forEach(dm => this.createDataModel(dm));
     //
-    // Disconnect from the remaining datamodels
-    for (let d of this.oldDatamodels) {
+    if (this.oldDatamodels.length)
       this.configChanged = true;
+    this.datamodels = this.datamodels.filter(d => !this.oldDatamodels.includes(d));
+    this.replacedDatamodels.push(...this.oldDatamodels);
+    delete this.oldDatamodels;
+    //
+    // A changed datamodel lets its connections come to their end, a removed one closes them
+    for (let d of this.replacedDatamodels.slice()) {
+      if (config.datamodels?.some(dm => dm.name === d.name))
+        continue;
+      //
       await d.disconnect();
       this.log("INFO", `Datamodel '${d.name}' removed`);
     }
-    delete this.oldDatamodels;
+    this.closeReplacedDatamodels();
+  }
+
+
+  /**
+   * Closes the pool of the replaced datamodels that nobody uses any more
+   */
+  closeReplacedDatamodels()
+  {
+    this.replacedDatamodels = this.replacedDatamodels.filter(d => {
+      // A connection being opened is not among the connections yet, and one closed because its server
+      // has gone may still be running a statement
+      if (d.runningMessages || Object.keys(d.connections).length)
+        return true;
+      //
+      // Not awaited: a database that does not answer would hold back the reload, or the answer to a server
+      d.closePool().catch(e => this.log("WARNING", `Error closing the replaced pool of datamodel '${d.name}': ${e.message}`));
+      return false;
+    });
   }
 
 
   /**
    * Creates a single datamodel instance.
    * Loads the appropriate database driver class and initializes the connection.
-   * Reuses existing datamodels when configuration hasn't changed.
+   * Reuses existing datamodels when configuration hasn't changed, otherwise a new one takes their
+   * place: the pool and what the driver has read of the database belong to the old options.
    * @param {Object} config - Datamodel configuration (name, class, APIKey, connectionOptions)
    */
   createDataModel(config)
   {
-    // Check if datamodel already exists
-    for (let i = 0; i < this.oldDatamodels.length; i++) {
-      let d = this.oldDatamodels[i];
-      if (d.name === config.name) {
-        this.oldDatamodels.splice(i, 1);
-        if (d.APIKey !== config.APIKey)
-          this.configChanged = true;
-        //
-        // Verify if the connection options (password included) are changed
-        if (d.updateConnectionOptions(config.connectionOptions))
-          this.configChanged = true;
-        //
-        return;
-      }
-    }
+    // The password is already decrypted, and its iv changes at every save
+    delete config.iv;
+    //
+    // Read before creating the datamodel: the driver adds its own options to the ones of the configuration
+    let loadedConfig = JSON.stringify(config);
+    if (this.keepUnchanged(this.oldDatamodels, config, loadedConfig))
+      return;
     //
     let DriverClass = dbDrivers[config.class];
     if (!DriverClass) {
@@ -328,6 +369,7 @@ class CloudServer
     //
     // Create datamodel from config
     let d = new DriverClass(this, config);
+    d.loadedConfig = loadedConfig;
     this.datamodels.push(d);
     this.log("INFO", `Datamodel '${d.name}' initialized`);
     this.configChanged = true;
@@ -336,7 +378,8 @@ class CloudServer
 
   /**
    * Creates all configured file system shares.
-   * Initializes new file systems and removes ones no longer in configuration.
+   * Initializes new file systems, replaces the ones whose configuration has changed and removes ones
+   * no longer in configuration.
    * @param {Object} config - Configuration object containing fileSystems array
    */
   async createFileSystems(config)
@@ -344,6 +387,8 @@ class CloudServer
     this.oldFileSystems = this.fileSystems.slice();
     //
     config.fileSystems?.forEach(fsCfg => this.createFileSystem(fsCfg));
+    //
+    this.fileSystems = this.fileSystems.filter(f => !this.oldFileSystems.includes(f));
     //
     // Disconnect from the remaining fileSytems
     for (let f of this.oldFileSystems) {
@@ -357,25 +402,32 @@ class CloudServer
 
   /**
    * Creates a single file system instance.
-   * Initializes the NodeDriver for file system operations.
+   * Initializes the NodeDriver for file system operations. When it takes the place of one whose
+   * configuration has changed, the files already open stay open, under the new permissions.
    * @param {Object} config - File system configuration (name, path, permissions, APIKey)
    */
   createFileSystem(config)
   {
-    // Check if fileSystem already exists
-    for (let i = 0; i < this.oldFileSystems.length; i++) {
-      let f = this.oldFileSystems[i];
-      if (f.name === config.name) {
-        this.oldFileSystems.splice(i, 1);
-        if (f.APIKey !== config.APIKey)
-          this.configChanged = true;
-        return;
-      }
-    }
+    let loadedConfig = JSON.stringify(config);
+    if (this.keepUnchanged(this.oldFileSystems, config, loadedConfig))
+      return;
     //
     try {
       // Create fileSystem from config
       let f = new NodeDriver(this, config);
+      f.loadedConfig = loadedConfig;
+      //
+      let index = this.oldFileSystems.findIndex(old => old.name === f.name);
+      if (index !== -1) {
+        let [old] = this.oldFileSystems.splice(index, 1);
+        this.fileSystems.splice(this.fileSystems.indexOf(old), 1);
+        //
+        // The same object, not a copy: a file being opened right now will be added to it. The files keep
+        // pointing to the old file system, because their handles are on its path; the permissions
+        // checked are the ones of the new one, which receives the messages
+        f.files = old.files;
+      }
+      //
       this.fileSystems.push(f);
       this.log("INFO", `FileSystem '${f.name}' initialized`);
       this.configChanged = true;
@@ -389,7 +441,8 @@ class CloudServer
 
   /**
    * Creates all configured plugins.
-   * Initializes new plugins and removes ones no longer in configuration.
+   * Initializes new plugins, replaces the ones whose configuration has changed and removes ones
+   * no longer in configuration.
    * @param {Object} config - Configuration object containing plugins array
    */
   async createPlugins(config)
@@ -397,6 +450,8 @@ class CloudServer
     this.oldPlugins = this.plugins.slice();
     //
     config.plugins?.forEach(p => this.createPlugin(p));
+    //
+    this.plugins = this.plugins.filter(p => !this.oldPlugins.includes(p));
     //
     // Disconnect from the remaining plugins
     for (let p of this.oldPlugins) {
@@ -415,16 +470,9 @@ class CloudServer
    */
   createPlugin(config)
   {
-    // Check if plugin already exists
-    for (let i = 0; i < this.oldPlugins.length; i++) {
-      let p = this.oldPlugins[i];
-      if (p.name === config.name) {
-        this.oldPlugins.splice(i, 1);
-        if (p.APIKey !== config.APIKey)
-          this.configChanged = true;
-        return;
-      }
-    }
+    let loadedConfig = JSON.stringify(config);
+    if (this.keepUnchanged(this.oldPlugins, config, loadedConfig))
+      return;
     //
     let PluginClass;
     try {
@@ -440,6 +488,7 @@ class CloudServer
     //
     // Create plugin from config
     let p = new PluginClass(this, config);
+    p.loadedConfig = loadedConfig;
     this.plugins.push(p);
     this.log("INFO", `Plugin '${p.name}' initialized`);
     this.configChanged = true;
@@ -536,8 +585,9 @@ class CloudServer
   async onServerDisconnected(server)
   {
     // Notify to all datamodels that a server is disconnected
-    for (let dm of this.datamodels)
+    for (let dm of [...this.datamodels, ...this.replacedDatamodels])
       await dm.onServerDisconnected(server);
+    this.closeReplacedDatamodels();
     //
     // Notify to all filesystems that a server is disconnected
     for (let f of this.fileSystems)
@@ -576,12 +626,20 @@ class CloudServer
     try {
       let result;
       if (data.dm) {
-        dm = this.dataModelByName(data.dm);
+        // A connection opened before its datamodel was replaced goes on with that one
+        dm = this.replacedDatamodels.find(d => d.name === data.dm && d.connections[data.cid]) || this.dataModelByName(data.dm);
         if (!dm)
           throw new Error(`Datamodel '${data.dm}' not found`);
         //
         // Ask the datamodel
-        result = await dm.onMessage(data);
+        dm.runningMessages++;
+        try {
+          result = await dm.onMessage(data);
+        }
+        finally {
+          dm.runningMessages--;
+          this.closeReplacedDatamodels();
+        }
         if (result?.times)
           result.times.cc = (new Date()).getTime() - startTime.getTime();
       }

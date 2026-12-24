@@ -185,7 +185,14 @@ class ODBC extends DataModel
    */
   async _closePool()
   {
-    await this.pool.close();
+    let pool = this.pool;
+    //
+    // The module closes only the connections already open: the ones on their way would join the closed
+    // pool, and stay open forever
+    pool.connectionEmitter.on("connected", () => {
+      pool.freeConnections.splice(0).forEach(conn => conn.nativeClose().catch(() => {}));
+    });
+    await pool.close();
   }
 
 

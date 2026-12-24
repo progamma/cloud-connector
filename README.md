@@ -402,6 +402,8 @@ Secure sharing of local directories:
 
 The Cloud Connector serves a configuration page on the machine it runs on, so that `config.json` does not have to be edited by hand. Saving from the page rewrites the file and reloads the configuration through the same path remote configuration takes, so the service keeps running.
 
+A reload applies every change to datamodels, file systems and plugins without a restart. When the options of a datamodel change, new connections use the new ones, while those already open, and their transactions, come to their end on the old ones. A datamodel taken out of the configuration closes its connections at once.
+
 ### Reaching the Page
 
 The page answers at **http://127.0.0.1:8099**, and only there: the socket is bound to the loopback interface, and every request is checked again against both the address it comes from and the `Host` header it carries. Nothing outside the machine can reach it, which is why it asks for no password.
