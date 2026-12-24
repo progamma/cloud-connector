@@ -422,10 +422,10 @@ class CloudServer
         let [old] = this.oldFileSystems.splice(index, 1);
         this.fileSystems.splice(this.fileSystems.indexOf(old), 1);
         //
-        // The same object, not a copy: a file being opened right now will be added to it
+        // The same object, not a copy: a file being opened right now will be added to it. The files keep
+        // pointing to the old file system, because their handles are on its path; the permissions
+        // checked are the ones of the new one, which receives the messages
         f.files = old.files;
-        for (let id in f.files)
-          f.files[id].fs = f;
       }
       //
       this.fileSystems.push(f);
